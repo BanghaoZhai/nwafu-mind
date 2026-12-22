@@ -1,0 +1,14 @@
+[Unit]
+Description=NVIDIA GPU Power Limit (150W) and Default Compute Mode for Dell T7910 stability
+After=nvidia-persistenced.service
+Before=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nvidia-smi -pm 1
+ExecStart=/usr/bin/nvidia-smi -c DEFAULT
+ExecStart=/usr/bin/nvidia-smi -pl 150
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,288 @@
+# All base images pinned by immutable SHA-256 digest (MIND-06)
+# Network segmented into edge-net, auth-net (internal), ai-net (internal), egress-net (MIND-05)
+services:
+  ollama:
+    # ollama/ollama v0.40.22
+    image: docker.m.daocloud.io/ollama/ollama@sha256:d7edb5650ebf7affccf385e66c64dd65c73bb4d49b8d56f9d1250f5873ffcc06
+    container_name: ollama
+    restart: always
+    volumes:
+      - /data/lab-ai/ollama-data:/root/.ollama
+    environment:
+      - OLLAMA_KEEP_ALIVE=-1
+      - OLLAMA_MAX_LOADED_MODELS=3
+      - OLLAMA_FLASH_ATTENTION=1
+      - OLLAMA_KV_CACHE_TYPE=q8_0
+    networks:
+      - ai-net
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+
+  tika:
+    # apache/tika 3.4.0.0
+    image: docker.1panel.live/apache/tika@sha256:9f3e5bb9da4229a971a4839416b3204499f20668ee834fa741a6a7504bbea7bf
+    container_name: tika
+    restart: always
+    environment:
+      - JAVA_TOOL_OPTIONS=-Xmx8g
+    networks:
+      - ai-net
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/9998 && printf \"GET /tika HTTP/1.0\\r\\n\\r\\n\" >&3 && head -n1 <&3 | grep -q 200'"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  doc-router:
+    # Self-built immutable image with pinned requirements.txt (MIND-06, MIND-07, MIND-11)
+    build:
+      context: ./doc-router
+    image: lab-doc-router:2.0.0
+    container_name: doc-router
+    restart: always
+    environment:
+      - TIKA_URL=http://tika:9998/tika
+      - VISION_API_URL=http://ollama:11434/api/chat
+      - VISION_NUM_CTX=4096
+      - ROUTER_MAX_VISION_IMAGES=40
+      - ROUTER_MAX_VISION_PAGES=30
+      - VISION_MODEL=qwen2.5vl:7b
+      - ROUTER_API_KEY=${ROUTER_API_KEY}
+      - ROUTER_MAX_UPLOAD_BYTES=5368709120
+    networks:
+      - ai-net
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      - tika
+      - ollama
+
+  searxng:
+    # searxng/searxng 2024.11.26+ac0c6cc2d
+    image: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/searxng/searxng@sha256:6f1c39295d26bc45a0450633a2113d8080f30b8e4c6b87383bd83e6fdecb66a8
+    container_name: searxng
+    restart: always
+    volumes:
+      - ./searxng:/etc/searxng:rw
+    environment:
+      - SEARXNG_BASE_URL=http://searxng:8080/
+    networks:
+      - ai-net
+      - egress-net
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETGID
+      - SETUID
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/healthz >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  auth-gateway:
+    # Self-built hardened FastAPI authentication & 2FA gateway (MIND-01~11)
+    build:
+      context: ./auth-gateway
+    image: lab-auth-gateway:2.0.0
+    container_name: auth-gateway
+    restart: always
+    volumes:
+      - /data/lab-ai/auth-data:/data
+    environment:
+      - AUTH_DB_PATH=/data/auth.db
+      - APP_NAME=科研助手
+      - TOTP_ISSUER=NWAFU-Mind
+      - ALLOWED_EMAIL_DOMAINS=nwafu.edu.cn
+      - REG_DAILY_IP_LIMIT=5
+      - TRUSTED_PROXIES=172.16.0.0/12
+      - COOKIE_SECURE_MODE=${COOKIE_SECURE_MODE:-always}
+      - ADMIN_INIT_EMAIL=${ADMIN_INIT_EMAIL:-}
+      - ADMIN_INIT_NAME=${ADMIN_INIT_NAME:-}
+      - ADMIN_INIT_PASSWORD=${ADMIN_INIT_PASSWORD:-}
+      - AUDIT_INIT_EMAIL=${AUDIT_INIT_EMAIL:-}
+      - AUDIT_INIT_NAME=${AUDIT_INIT_NAME:-}
+      - AUDIT_INIT_PASSWORD=${AUDIT_INIT_PASSWORD:-}
+    networks:
+      - auth-net
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/_gateway/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  open-webui:
+    # ghcr.io/open-webui/open-webui v0.14.0
+    image: ghcr.m.daocloud.io/open-webui/open-webui@sha256:e395a16445712837b23b3ac3a23b9c02040a06b0db9fb6a5b95e68893ee5ee6c
+    container_name: open-webui
+    restart: always
+    volumes:
+      - /data/lab-ai/owui-data:/app/backend/data
+    environment:
+      - WEBUI_NAME=科研助手
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - ENABLE_OPENAI_API=True
+      - USE_CUDA_DOCKER=true
+      - HF_ENDPOINT=https://hf-mirror.com
+      - CONTENT_EXTRACTION_ENGINE=external
+      - EXTERNAL_DOCUMENT_LOADER_URL=http://doc-router:8000
+      - EXTERNAL_DOCUMENT_LOADER_API_KEY=${ROUTER_API_KEY}
+      - RAG_EMBEDDING_ENGINE=ollama
+      - RAG_EMBEDDING_MODEL=bge-m3
+      - AUDIO_STT_ENGINE=
+      - AUDIO_STT_SUPPORTED_CONTENT_TYPES=audio/*,video/*
+      - ENABLE_RAG_WEB_SEARCH=True
+      - RAG_WEB_SEARCH_ENGINE=searxng
+      - SEARXNG_QUERY_URL=http://searxng:8080/search?q=<query>
+      - BYPASS_WEB_SEARCH_WEB_LOADER=true
+      - BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL=true
+      - RAG_WEB_SEARCH_RESULT_COUNT=5
+      - WEBUI_AUTH_TRUSTED_EMAIL_HEADER=X-User-Email
+      - WEBUI_AUTH_TRUSTED_NAME_HEADER=X-User-Name
+      - ENABLE_LOGIN_FORM=false
+      - ENABLE_SIGNUP=false
+      - DEFAULT_USER_ROLE=user
+      - BYPASS_MODEL_ACCESS_CONTROL=false
+      - ENABLE_WEBSOCKET_SUPPORT=false
+      - CHAT_RESPONSE_STREAM_DELTA_CHUNK_SIZE=25
+    networks:
+      - auth-net
+      - ai-net
+      - egress-net
+    security_opt:
+      - no-new-privileges:true
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    depends_on:
+      - ollama
+      - tika
+      - doc-router
+      - searxng
+
+  nas-bridge:
+    # Self-built strictly read-only Synology NAS -> Open WebUI KB bridge (F11)
+    build:
+      context: ./nas-bridge
+    image: lab-nas-bridge:1.0.1
+    container_name: nas-bridge
+    restart: always
+    volumes:
+      - /data/lab-ai/nas-data:/data
+    environment:
+      - NAS_LAN_URL=${NAS_LAN_URL:-http://172.16.0.171:5000}
+      - NAS_QC_URL=${NAS_QC_URL:-https://datahub-01.cn5.quickconnect.cn}
+      - NAS_USER=${NAS_USER}
+      - NAS_PASS=${NAS_PASS}
+      - NAS_ALLOWED_SHARES=${NAS_ALLOWED_SHARES:-Owner,Students,Teachers,项目组}
+      - NAS_ALLOW_ALL_USERS=${NAS_ALLOW_ALL_USERS:-false}
+      - NAS_MAX_FILE_BYTES=${NAS_MAX_FILE_BYTES:-5368709120}
+      - NAS_MAX_FILES_PER_JOB=${NAS_MAX_FILES_PER_JOB:-200}
+      - NAS_CSRF_SECRET=${NAS_CSRF_SECRET}
+      - OWUI_INTERNAL_URL=http://open-webui:8080
+      - NAS_DB_PATH=/data/nas_sync.db
+    networks:
+      - auth-net
+      - egress-net
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/_nas/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      - open-webui
+
+  nginx:
+    # nginx 1.27.3-alpine (sole host-exposed entrypoint 3000 -> 80)
+    image: swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/library/nginx@sha256:ad410b95f177bbfb6693662c031eee92e59c3932c2c55c45cf3032cf6ee193d5
+    container_name: nginx
+    restart: always
+    ports:
+      - "3000:80"
+    volumes:
+      - ./nginx:/etc/nginx/conf.d:ro
+    networks:
+      - edge-net
+      - auth-net
+    read_only: true
+    tmpfs:
+      - /var/cache/nginx
+      - /var/run
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - CHOWN
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/_gateway/health >/dev/null 2>&1 || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      - auth-gateway
+      - open-webui
+      - nas-bridge
+
+networks:
+  edge-net:
+    driver: bridge
+  auth-net:
+    driver: bridge
+    internal: true
+  ai-net:
+    driver: bridge
+    internal: true
+  egress-net:
+    driver: bridge

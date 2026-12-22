@@ -1,0 +1,6 @@
+fastapi==0.168.1
+uvicorn==0.57.0
+httpx==0.29.0
+Pillow==11.3.0
+python-pptx==1.0.2
+PyMuPDF==1.26.7

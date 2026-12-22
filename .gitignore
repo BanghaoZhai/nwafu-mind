@@ -1,0 +1,36 @@
+# Sensitive environment variables & secrets (NEVER commit!)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Local databases & runtime persistent data
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+owui-data/
+ollama-data/
+auth-data/
+nas-data/
+
+# Local private ops memory & backups (NEVER commit!)
+MEMORY_*.md
+*.bak
+*.bak.*
+*.orig
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+*.pyo
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+desktop.ini
+~$*.docx

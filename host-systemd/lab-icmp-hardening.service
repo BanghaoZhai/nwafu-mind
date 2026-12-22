@@ -1,0 +1,11 @@
+[Unit]
+Description=Drop ICMP Timestamp requests/replies (CVE-1999-0524)
+After=network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'iptables -C INPUT -p icmp --icmp-type timestamp-request -j DROP 2>/dev/null || iptables -I INPUT -p icmp --icmp-type timestamp-request -j DROP; iptables -C OUTPUT -p icmp --icmp-type timestamp-reply -j DROP 2>/dev/null || iptables -I OUTPUT -p icmp --icmp-type timestamp-reply -j DROP'
+
+[Install]
+WantedBy=multi-user.target

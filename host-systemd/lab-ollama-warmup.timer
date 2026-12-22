@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic self-heal check to keep NWAFU Mind Ollama models warm in RTX 4090 VRAM
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=30min
+Unit=lab-ollama-warmup.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,15 @@
+{
+    "registry-mirrors": [
+        "https://docker.m.daocloud.io"
+    ],
+    "max-concurrent-downloads": 6,
+    "runtimes": {
+        "nvidia": {
+            "args": [],
+            "path": "nvidia-container-runtime"
+        }
+    },
+    "exec-opts": [
+        "native.cgroupdriver=cgroupfs"
+    ]
+}

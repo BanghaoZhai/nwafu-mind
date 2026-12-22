@@ -1,0 +1,12 @@
+[Unit]
+Description=Preload NWAFU Mind Ollama models (qwen2.5:14b + bge-m3) into RTX 4090 VRAM
+After=docker.service nvidia-lab-tuning.service
+Wants=docker.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=420
+ExecStart=/usr/local/bin/lab-ollama-warmup.sh
+
+[Install]
+WantedBy=multi-user.target

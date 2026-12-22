@@ -1,0 +1,77 @@
+use_default_settings:
+  engines:
+    keep_only:
+      - arxiv
+      - pubmed
+      - crossref
+      - github
+
+general:
+  instance_name: "Lab SearXNG"
+  debug: false
+
+search:
+  safe_search: 0
+  autocomplete: ""
+  default_lang: "zh-CN"
+  formats:
+    - html
+    - json
+
+server:
+  secret_key: "CHANGE_ME_RUN_OPENSSL_RAND_HEX_32"
+  limiter: false
+  image_proxy: false
+  method: "GET"
+
+outgoing:
+  request_timeout: 6.0
+  max_request_timeout: 12.0
+
+engines:
+  - name: 360search
+    engine: xpath
+    shortcut: 360
+    weight: 2.0
+    categories: [general]
+    paging: true
+    disabled: false
+    timeout: 6.0
+    search_url: 'https://www.so.com/s?q={query}&pn={pageno}'
+    results_xpath: '//li[contains(@class, "res-list")][.//h3//a]'
+    url_xpath: './/h3//a/@data-mdurl | .//h3//a[not(@data-mdurl)]/@href'
+    title_xpath: './/h3//a'
+    content_xpath: './/p[contains(@class, "res-desc")] | .//div[contains(@class, "res-rich")]'
+    headers:
+      User-Agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+      Accept-Language: 'zh-CN,zh;q=0.9'
+
+  - name: crossref
+    engine: crossref
+    weight: 0.8
+    shortcut: cr
+    categories: [general, science]
+    disabled: false
+    timeout: 6.0
+
+  - name: arxiv
+    engine: arxiv
+    weight: 0.6
+    shortcut: arx
+    categories: [general, science]
+    disabled: false
+    timeout: 6.0
+
+  - name: pubmed
+    engine: pubmed
+    shortcut: pub
+    categories: [science]
+    disabled: false
+    timeout: 6.0
+
+  - name: github
+    engine: github
+    shortcut: gh
+    categories: [it]
+    disabled: false
+    timeout: 6.0
