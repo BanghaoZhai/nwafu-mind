@@ -598,9 +598,12 @@ cd ~/lab-ai && docker compose up -d --force-recreate auth-gateway
 
     add_code_box(
         doc,
-        """# 1. 查看全栈容器健康状态与显卡显存/功耗
-docker ps --format 'table {{.Names}}\\t{{.Status}}' | sort
-nvidia-smi && docker exec ollama ollama ps
+        """# 1. 一键启停与临时借用 4090 显卡跑实验（需先部署 host-systemd/lab-ai 至 /usr/local/bin/lab-ai）
+lab-ai status      # 一屏查看 8 容器、预热定时器、4090 显存/功耗与常驻模型
+lab-ai gpu-off     # 释放 4090 全部显存给实验（停定时器 + 停 ollama，不限制实验功耗；网页与 DeepSeek 照常可用）
+lab-ai gpu-on      # 实验结束后恢复本地 3 模型常驻（自动检测防挤爆在跑实验 + 自动重锁 150W + 预热）
+lab-ai stop        # 暂停科研助手全部 8 容器（不删数据，不限制实验功耗）
+lab-ai start       # 恢复全部 8 容器（自动重锁 150W + 自动预热 3 模型）
 
 # 2. 热重载 Nginx 配置（不中断在线用户）
 docker exec nginx nginx -t && docker exec nginx nginx -s reload

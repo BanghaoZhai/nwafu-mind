@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# ==============================================================================
+# 「科研助手」（NWAFU Mind）一键启停与 4090 显卡借用管理指令
+# 安装路径：/usr/local/bin/lab-ai
+# 用法：lab-ai {gpu-off|gpu-on|stop|start|status} [--force]
+# ==============================================================================
+set -euo pipefail
+
+APP_DIR="/home/robin/lab-ai"
+TIMER_UNIT="lab-ollama-warmup.timer"
+WARMUP_UNIT="lab-ollama-warmup.service"
+TUNING_UNIT="nvidia-lab-tuning.service"
+
+run_root() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  else
+    sudo "$@"
+  fi
+}
+
+usage() {
+  cat <<'EOF'
+「科研助手」一键运维与显卡借用工具 (lab-ai)
+
+用法:
+  lab-ai gpu-off           释放 RTX 4090 全部显存供跑实验（停预热定时器 + 停 ollama；不限制显卡功率；网页与 DeepSeek 照常可用）
+  lab-ai gpu-on [--force]  实验结束后恢复科研助手本地模型（自动锁回 150W + 启 ollama + 恢复预热定时器并预热 3 模型）
+  lab-ai stop              暂停整个科研助手 8 容器全栈 + 释放全部显存（不删容器与数据；不限制显卡功率）
+  lab-ai start  [--force]  一键恢复整个科研助手 8 容器全栈（自动锁回 150W + 自动预热 3 模型回显存）
+  lab-ai status            查看 8 容器状态、预热定时器状态、4090 显存/功耗与常驻模型
+
+说明：
+  * 借卡期间（gpu-off / stop）不会干预显卡功耗，实验方如需调整功率可自由使用 sudo nvidia-smi -pl <瓦数>；
+  * 恢复服务（gpu-on / start）时会自动将 4090 功率重锁回 150W，保障科研助手并发推理稳态运行。
+EOF
+}
+
+check_gpu_busy() {
+  local force="${1:-}"
+  [ "$force" = "--force" ] && return 0
+  command -v nvidia-smi >/dev/null 2>&1 || return 0
+  local apps
+  apps=$(nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader,nounits 2>/dev/null || true)
+  [ -z "$apps" ] && return 0
+
+  local busy_lines=""
+  while IFS=',' read -r pid pname mem; do
+    pid=$(echo "${pid:-}" | xargs)
+    pname=$(echo "${pname:-}" | xargs)
+    mem=$(echo "${mem:-0}" | xargs)
+    # Ignore ollama itself or tiny <500 MiB allocations
+    if [[ "$pname" != *ollama* ]] && [[ "$mem" =~ ^[0-9]+$ ]] && [ "$mem" -ge 500 ]; then
+      busy_lines+="  PID=${pid}  显存=${mem} MiB  进程=${pname}"$'\n'
+    fi
+  done <<< "$apps"
+
+  if [ -n "$busy_lines" ]; then
+    echo "⚠️  检测到 RTX 4090 上仍有其他实验进程占用显存："
+    printf "%s" "$busy_lines"
+    echo "为避免把正在跑的实验挤爆 (CUDA OOM)，已中止恢复。"
+    echo "请等实验结束再执行，或确认安全后加 --force 强制恢复。"
+    exit 1
+  fi
+}
+
+show_gpu_summary() {
+  echo "--- RTX 4090 状态 ---"
+  nvidia-smi --query-gpu=name,power.draw,power.limit,memory.used,memory.total,temperature.gpu --format=csv,noheader 2>/dev/null || echo "nvidia-smi 不可用"
+  local procs
+  procs=$(nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv,noheader 2>/dev/null || true)
+  if [ -z "$procs" ]; then
+    echo "当前显存计算进程：（空，可放心跑实验）"
+  else
+    echo "当前显存计算进程："
+    echo "$procs" | sed 's/^/  /'
+  fi
+}
+
+cmd_status() {
+  echo "=== 「科研助手」服务状态 ==="
+  docker ps -a --filter "name=^(nginx|auth-gateway|nas-bridge|open-webui|ollama|doc-router|tika|searxng)$" \
+    --format 'table {{.Names}}\t{{.Status}}' | (read -r h; echo "$h"; sort)
+  echo ""
+  echo "--- 自动预热定时器 ($TIMER_UNIT) ---"
+  systemctl is-active "$TIMER_UNIT" 2>/dev/null || true
+  echo ""
+  show_gpu_summary
+  echo ""
+  if docker ps --format '{{.Names}}' | grep -qx 'ollama'; then
+    echo "--- Ollama 常驻模型 ---"
+    docker exec ollama ollama ps 2>/dev/null || true
+  else
+    echo "--- Ollama 常驻模型 ---"
+    echo "ollama 容器当前已停止（显卡已借出）"
+  fi
+}
+
+cmd_gpu_off() {
+  echo "[1/2] 暂停 30 分钟显存自动预热定时器（防止半小时后挤爆实验）..."
+  run_root systemctl stop "$TIMER_UNIT" "$WARMUP_UNIT" 2>/dev/null || true
+
+  echo "[2/2] 停止 ollama 容器释放全部模型显存（不干预显卡功率设置）..."
+  docker stop ollama >/dev/null 2>&1 || true
+  sleep 2
+
+  show_gpu_summary
+  echo ""
+  echo "✅ 4090 显存已释放！网页与 DeepSeek 仍可正常访问，显卡功率未做限制。"
+  echo "📌 实验结束后请执行：lab-ai gpu-on（将自动重锁 150W 并恢复本地模型常驻）"
+}
+
+cmd_gpu_on() {
+  check_gpu_busy "${1:-}"
+  echo "[1/4] 强制重锁科研助手 150W 显卡稳态功耗墙..."
+  run_root systemctl restart "$TUNING_UNIT" 2>/dev/null || true
+
+  echo "[2/4] 启动 ollama 容器..."
+  docker start ollama >/dev/null
+
+  echo "[3/4] 恢复 30 分钟显存自愈定时器..."
+  run_root systemctl start "$TIMER_UNIT"
+
+  echo "[4/4] 正在将 3 个本地模型重新预热常驻 4090 显存（约需 1～2 分钟，请稍候）..."
+  run_root systemctl start "$WARMUP_UNIT"
+  docker exec ollama ollama ps
+  echo "✅ 科研助手本地大模型已恢复（已自动锁回 150W，三模型常驻显存）！"
+}
+
+cmd_stop() {
+  echo "[1/2] 暂停显存自动预热定时器..."
+  run_root systemctl stop "$TIMER_UNIT" "$WARMUP_UNIT" 2>/dev/null || true
+
+  echo "[2/2] 停止科研助手全部 8 个容器（保留数据卷与配置，不干预显卡功率）..."
+  (cd "$APP_DIR" && docker compose stop)
+  sleep 2
+  show_gpu_summary
+  echo ""
+  echo "✅ 科研助手全栈已暂停，4090 显存已完全释放，显卡功率未做限制。"
+  echo "📌 实验结束后请执行：lab-ai start（将自动重锁 150W 并恢复全栈）"
+}
+
+cmd_start() {
+  check_gpu_busy "${1:-}"
+  echo "[1/4] 强制重锁科研助手 150W 显卡稳态功耗墙..."
+  run_root systemctl restart "$TUNING_UNIT" 2>/dev/null || true
+
+  echo "[2/4] 拉起科研助手全部 8 个容器..."
+  (cd "$APP_DIR" && docker compose start)
+
+  echo "[3/4] 恢复 30 分钟显存自愈定时器..."
+  run_root systemctl start "$TIMER_UNIT"
+
+  echo "[4/4] 正在将 3 个本地模型预热常驻 4090 显存（约需 1～2 分钟，请稍候）..."
+  run_root systemctl start "$WARMUP_UNIT"
+  cmd_status
+  echo "✅ 科研助手全栈已恢复上线（已自动锁回 150W）！"
+}
+
+case "${1:-}" in
+  gpu-off) cmd_gpu_off ;;
+  gpu-on)  cmd_gpu_on "${2:-}" ;;
+  stop)    cmd_stop ;;
+  start)   cmd_start "${2:-}" ;;
+  status)  cmd_status ;;
+  *)       usage; exit 1 ;;
+esac

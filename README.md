@@ -70,9 +70,23 @@ flowchart LR
 ├── nas-bridge/                 # 群晖 NAS 只读导入服务 v1.0.1 源码
 ├── open-webui/                 # 幕后多模态识图过滤器 vision_bridge_14b.py
 ├── searxng/settings.yml        # 本地免费联网搜索配置（secret_key 已脱敏）
-├── host-systemd/               # 宿主机 cgroupfs、GPU 150W、预热定时器、SSH/ICMP 加固配置
+├── host-systemd/               # 宿主机 cgroupfs、GPU 150W、预热定时器、SSH/ICMP 及一键借卡指令 lab-ai
 ├── scripts/                    # 文档生成与 Word -> GitHub Markdown 自动同步脚本
 └── docs/                       # 在线 Markdown 文档与同步导出的 Word 文档
+```
+
+---
+
+## 一键启停与 4090 借卡跑实验（`lab-ai`）
+
+服务器已安装 `/usr/local/bin/lab-ai`（源码见 [`host-systemd/lab-ai`](host-systemd/lab-ai)），便于课题组夜间借用 RTX 4090 跑训练实验：
+
+```bash
+lab-ai status    # 查看 8 容器、预热定时器、4090 显存/功耗与常驻模型
+lab-ai gpu-off   # 停预热定时器 + 停 ollama 释放全部显存（不限制实验功耗；网页与 DeepSeek 照常可用）
+lab-ai gpu-on    # 实验结束后恢复本地 3 模型常驻（自动防 OOM 检测 + 自动重锁 150W + 预热）
+lab-ai stop      # 暂停全部 8 容器（保留数据，不限制实验功耗）
+lab-ai start     # 一键恢复全部 8 容器（自动重锁 150W + 预热 3 模型）
 ```
 
 ---
