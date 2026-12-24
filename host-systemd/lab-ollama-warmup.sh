@@ -16,6 +16,19 @@ for i in $(seq 1 60); do
     sleep 2
 done
 
+# Always re-enforce 150W power limit whenever Ollama service is active
+# (covers direct systemctl start lab-ollama-warmup.service and 30-min timer self-heal,
+#  without interfering when Ollama & warmup timer are stopped for experiments)
+if command -v nvidia-smi >/dev/null 2>&1; then
+    CUR_PL="$(nvidia-smi --query-gpu=power.limit --format=csv,noheader,nounits 2>/dev/null | head -n1 | cut -d. -f1 || true)"
+    if [[ "${CUR_PL:-0}" =~ ^[0-9]+$ ]] && [ "$CUR_PL" -gt 150 ]; then
+        log "Detected RTX 4090 power limit ${CUR_PL}W (>150W) while Ollama is active; re-locking to 150W..."
+        /usr/bin/nvidia-smi -pm 1 >/dev/null 2>&1 || true
+        /usr/bin/nvidia-smi -c DEFAULT >/dev/null 2>&1 || true
+        /usr/bin/nvidia-smi -pl 150 >/dev/null 2>&1 || true
+    fi
+fi
+
 ollama_post() {
     local path="$1"
     local body="$2"
