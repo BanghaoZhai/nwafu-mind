@@ -179,7 +179,7 @@ def main():
     p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p_sub.paragraph_format.space_after = Pt(12)
     style_run(
-        p_sub.add_run("记录周期：2026 年 12 月 15 日 ～ 2026 年 12 月 20 日  |  服务器：172.16.0.167  |  共归档 25 项真实问题"),
+        p_sub.add_run("记录周期：2026 年 12 月 15 日 ～ 2026 年 12 月 24 日  |  服务器：172.16.0.167  |  共归档 26 项真实问题"),
         size=9.8,
         color=(100, 116, 139),
     )
@@ -199,7 +199,7 @@ def main():
     )
 
     # Master Index Table
-    add_h1(doc, "问题总览索引（P01～P25，按时间与模块分类）")
+    add_h1(doc, "问题总览索引（P01～P26，按时间与模块分类）")
     index_rows = [
         ["P01", "基础环境", "中", "~/.bashrc 残留失效本地代理 127.0.0.1:7890 导致联网失败", "已解决"],
         ["P02", "基础环境", "中", "国内镜像源限速/卡死（7 KB/s）与模型拉取降速", "已解决"],
@@ -226,6 +226,7 @@ def main():
         ["P23", "域名上线", "高", "MacBook Safari 首次登录瞬间并发拉取 187 个 JS/CSS 块叠加 Docker 单文件挂载 Inode 失效，命中旧 limit_conn 120 报 429 致前端 500", "已根治"],
         ["P24", "联网搜索", "高", "本地 Qwen2.5 14B 开启联网搜索却不触发搜索直接反问（v0.14.0 默认原生 FC 注入 6346 token 25+ 工具淹没 14B 模型）", "已解决"],
         ["P25", "网关集成", "高", "对话框内无法上传图片测试多模态（Nginx CSP connect-src 缺少 data: blob: 拦截前端 fetch(\"data:image/...\")）", "已解决"],
+        ["P26", "移动端 PWA", "高", "iPhone Safari 主屏幕 PWA 反复纯白屏且连带浏览器打不开（172 个 /_app/immutable/ 冷加载撞破学校外层网关防 CC 5 分钟封 IP + 删图标清缓存死循环）", "已缓解 / 待校方放行"],
     ]
     add_styled_table(
         doc,
@@ -423,6 +424,13 @@ def main():
         "1) 彻底免除静态前端资源的 limit_conn 限流（同时不降低任何安全性）：修改 ~/lab-ai/nginx/default.conf（备份为 default.conf.bak.pre-static-fix），移除 server {} 层全局 limit_conn，改为精细化按路由限流：\n   • 新增 location ~ ^/(_app|static|assets)/：保留 auth_request /_gateway/verify 强制鉴权、完整安全头与 CSP、proxy_buffering on，完全不施加 limit_conn，彻底杜绝任何浏览器冷加载或同 NAT 多人访问触发静态分块 429；\n   • 内部子请求 location = /_gateway/verify 不再继承 limit_conn；\n   • 敏感与动态路由保持严格防爆破与防 DoS：/_gateway/register（limit_req + limit_conn 20）、/_gateway/(login|totp|password)（limit_req + limit_conn 30）、/_gateway/（limit_conn 60）、动态 location /（limit_conn 300）。\n2) 根治 Docker 单文件挂载 Inode 失步：修改 docker-compose.yml（备份为 docker-compose.yml.bak.pre-nginx-dir），将 nginx 卷挂载改为目录挂载 ./nginx:/etc/nginx/conf.d:ro（仅加载 *.conf，自动忽略 .bak 备份），并执行 docker compose up -d --force-recreate nginx。\n3) 客户端清缓存指引：通知已命中过旧 429 的 Safari 用户按 Option+Command+R 强制清缓存刷新（或开无痕窗口），即可立即秒开。",
         "验证结果：\n• stat 核验宿主机与容器内 /etc/nginx/conf.d/default.conf Inode 完全一致（均为 17863245），nginx -T 确认新分路由配置生效；\n• 250 并发压测 /_app/version.json 仅耗时 0.32s 全部完成，429=0、500=0，且未登录请求 250/250 被 auth_request 精准拦截返回 401；\n• 登录口防爆破复测（45 并发打 /_gateway/login）返回 30×200 + 15×429，安全防护零回退；\n• 全部 7/7 容器 Up (healthy)，https://mind.nwafu.edu.cn/_gateway/login 正常返回 200（含 CSP + HSTS）。",
     )
+    add_issue_card(
+        doc, "P26", "iPhone Safari 主屏幕 PWA 反复纯白屏且连带浏览器打不开（校方防 CC ~175 突发封禁）", "高", "移动端 PWA",
+        "2026-12-24 下午在 iPhone Safari 登录 https://mind.nwafu.edu.cn 并“添加到主屏幕”生成 PWA 后，点开桌面图标始终停在纯白页面无任何内容，紧接着切回 Safari 浏览器也打不开网站（但服务器 172.16.0.167 8/8 容器全程 healthy，其他终端访问全部 200 OK）。比对 Nginx 原始日志抓到两部外网手机一模一样的截断时间线：\n• 华为手机（36.45.51.79）：11:50:39～40 首次冷加载 2 秒发 177 次请求 → 随后整整 5 分 12 秒无任何包到达服务器 → 11:55:52 刷新仅补拉 18 次即成功进入；\n• iPhone（113.201.75.1）：14:42、14:47、14:57、15:16 共 4 次开 PWA 均完整下载 172 个 /_app/immutable/*（200 OK）后在 GET /api/config 前瞬间中断，每次中断后至少 5 分钟无包到达。",
+        "1) 校方外层反代网关（proxy-app-03）对单 IP 设有约 175 次突发请求的防 CC 规则，命中即临时封禁该 IP 整整 5 分钟；\n2) Open WebUI 初次无缓存冷加载会一口气并发拉取 172 个 /_app/immutable/* 静态 JS/CSS 模块，刚拉完最后几个文件刚好撞破 ~175 红线，紧随其后的 /api/config 被校方网关掐断，导致根组件永远无法移除纯白遮罩 #splash-screen，同时同一手机 IP 下的 Safari 浏览器也被连带封禁 5 分钟；\n3) iOS 主屏幕 PWA 拥有独立沙盒缓存，每次白屏后若删除桌面图标重加会把刚下好的 172 个 immutable JS 缓存全部清空，陷入“冷拉 172 文件 → 撞防 CC 封 5 分钟白屏 → 删图标清缓存 → 再次撞线”的死循环。",
+        "1) 客户端立即可用解法（已实测验证）：添加到主屏幕并首次打开登录，若遇白屏【切勿删除桌面图标】，直接划掉后台 PWA 卡片，手机开关一次飞行模式（换 5G IP）或静候 5 分钟，再点开同一个桌面图标即可秒进；此后 172 个文件命中 1 年 immutable 本地缓存，1 年内再也不会触发防 CC。\n2) 源头根治方案：已向学校信息化管理处申请对 mind.nwafu.edu.cn 的 /_app/immutable/ 静态资源豁免防 CC（或将单 IP 突发阈值调高至 400～500 次/10 秒）。",
+        "实测验证：iPhone 保留桌面 PWA 图标不删，刷新 IP 后二次打开主屏幕图标立即秒进主界面，与原生 App 体验一致。",
+    )
 
     # Chapter 6: Daily Ops Quick Reference
     add_h1(doc, "第六章：日常运维速查与域名上线收尾清单")
@@ -458,7 +466,7 @@ docker exec ollama ollama run qwen2.5:14b "你好" --keepalive 60m""",
     p_end = doc.add_paragraph()
     p_end.alignment = WD_ALIGN_PARAGRAPH.RIGHT
     p_end.paragraph_format.space_before = Pt(14)
-    style_run(p_end.add_run("归档日期：2026 年 12 月 20 日  |  状态：mind.nwafu.edu.cn 已上线，全栈 7 容器健康运行（已归档 P01～P22）"), size=9.2, color=(100, 116, 139))
+    style_run(p_end.add_run("归档日期：2026 年 12 月 24 日  |  状态：mind.nwafu.edu.cn 外网正式上线，全栈 8 容器健康运行（已归档 P01～P26）"), size=9.2, color=(100, 116, 139))
 
     doc.save(OUT_PATH)
     print(f"Generated DOCX: {OUT_PATH} ({os.path.getsize(OUT_PATH)} bytes)")

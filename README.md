@@ -54,7 +54,7 @@ flowchart LR
 | :--- | :--- | :--- | :--- |
 | **从 0 完整部署手册** | [`docs/DEPLOY.md`](docs/DEPLOY.md) | [`docs/word/科研助手_从0完整部署手册.docx`](docs/word/科研助手_从0完整部署手册.docx) | 纯净复现 SOP（含宿主机初始化、容器拉起、模型预热、验收清单） |
 | **不同功能的实现（F01～F12）** | [`docs/FEATURES.md`](docs/FEATURES.md) | [`docs/word/科研助手_不同功能的实现.docx`](docs/word/科研助手_不同功能的实现.docx) | 12 项核心业务与安全模块的技术架构与实现详解 |
-| **排障与加固全记录（P01～P25）** | [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | [`docs/word/科研助手_部署安全加固与运维排障全记录.docx`](docs/word/科研助手_部署安全加固与运维排障全记录.docx) | 25 个真实踩坑与报错的根因分析与彻底修复方案 |
+| **排障与加固全记录（P01～P26）** | [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | [`docs/word/科研助手_部署安全加固与运维排障全记录.docx`](docs/word/科研助手_部署安全加固与运维排障全记录.docx) | 26 个真实踩坑与报错的根因分析与彻底修复方案 |
 
 ---
 
