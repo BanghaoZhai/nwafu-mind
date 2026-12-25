@@ -49,6 +49,13 @@ if os.path.isdir(STATIC_DIR):
 DB_PATH = os.getenv("AUTH_DB_PATH", "/data/auth.db")
 APP_NAME = os.getenv("APP_NAME", "科研助手")
 TOTP_ISSUER = os.getenv("TOTP_ISSUER", "NWAFU-Mind")
+# Secure-by-default: mandatory TOTP 2FA enabled unless explicitly toggled off via REQUIRE_TOTP=false
+REQUIRE_TOTP = os.getenv("REQUIRE_TOTP", "true").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 IDLE_TIMEOUT_SEC = int(os.getenv("SESSION_IDLE_TIMEOUT", str(2 * 3600)))
 ABS_TIMEOUT_SEC = int(os.getenv("SESSION_ABS_TIMEOUT", str(12 * 3600)))
 PENDING_TTL_SEC = int(os.getenv("PENDING_TTL_SEC", "300"))
@@ -748,7 +755,7 @@ def get_active_session_user(request: Request, conn: sqlite3.Connection) -> Optio
         conn.execute("DELETE FROM sessions WHERE session_id=?", (sid,))
         conn.commit()
         return None
-    if row["enabled"] != 1 or row["totp_bound"] != 1:
+    if row["enabled"] != 1 or (REQUIRE_TOTP and row["totp_bound"] != 1):
         conn.execute("DELETE FROM sessions WHERE session_id=?", (sid,))
         conn.commit()
         return None
@@ -929,9 +936,15 @@ def render_login_html(
     err_html = f'<div class="alert alert-err">{html.escape(error)}</div>' if error else ""
     info_html = f'<div class="alert alert-ok">{html.escape(info)}</div>' if info else ""
     cap_html = render_captcha_block(cid, img_uri)
+    sub_txt = (
+        "需通过图形验证码、强密码与动态口令（微信「数盾OTP」/ Authenticator）多重认证"
+        if REQUIRE_TOTP
+        else "请输入校内邮箱/用户名、密码与图形验证码登录"
+    )
+    btn_txt = "下一步：动态口令验证" if REQUIRE_TOTP else "安全登录"
     body = f"""
     <h1>{html.escape(APP_NAME)} · 安全登录</h1>
-    <p class="sub">需通过图形验证码、强密码与动态口令（微信「数盾OTP」/ Authenticator）多重认证</p>
+    <p class="sub">{sub_txt}</p>
     {err_html}{info_html}
     <form method="post" action="/_gateway/login" autocomplete="off">
       <input type="hidden" name="csrf_token" value="{html.escape(csrf_tok)}">
@@ -940,7 +953,7 @@ def render_login_html(
       <label for="password">密码</label>
       <input id="password" name="password" type="password" required autocomplete="off" placeholder="请输入登录密码">
       {cap_html}
-      <button type="submit">下一步：动态口令验证</button>
+      <button type="submit">{btn_txt}</button>
     </form>
     <div class="links">
       <a href="/_gateway/register">新用户注册</a>
@@ -1071,6 +1084,43 @@ async def login_post(request: Request):
             return fail_resp(msg, 401, {"failures": fails, "locked": locked})
 
         reset_rate_limit(conn, [pair_key])
+        if not REQUIRE_TOTP:
+            sid = create_session(conn, user["id"], ip)
+            must_chg = user["must_change_password"] == 1
+            owui_token = None if must_chg else mint_owui_token(user["email"], user["name"])
+            log_audit(
+                conn,
+                "login_password_ok",
+                request,
+                "success",
+                actor=user,
+                detail=f"totp_required=False, must_change_password={must_chg}",
+            )
+            if as_json:
+                resp = JSONResponse(
+                    status_code=200,
+                    content={
+                        "status": "password_change_required" if must_chg else "authenticated",
+                        "email": user["email"],
+                        "name": user["name"],
+                        "role": user["role"],
+                        "totp_required": False,
+                        "next": "/_gateway/password?force=1" if must_chg else "/",
+                    },
+                )
+            else:
+                resp = RedirectResponse(
+                    url="/_gateway/password?force=1" if must_chg else "/", status_code=303
+                )
+            set_cookie_safe(resp, request, COOKIE_SESSION, sid, max_age=ABS_TIMEOUT_SEC)
+            if owui_token:
+                set_cookie_safe(resp, request, "token", owui_token, max_age=ABS_TIMEOUT_SEC)
+            resp.delete_cookie(
+                COOKIE_PENDING, path="/", httponly=True, samesite="lax", secure=is_https(request)
+            )
+            attach_csrf_cookie(resp, request, cval, is_new)
+            return resp
+
         ptok = create_pending_token(conn, user["id"], "login", ip)
         log_audit(conn, "login_password_ok", request, "success", actor=user)
 
@@ -1170,6 +1220,13 @@ def render_totp_html(user: sqlite3.Row, csrf_tok: str, error: str = "") -> str:
 def totp_get(request: Request):
     conn = get_db()
     try:
+        if not REQUIRE_TOTP:
+            sess_user = get_active_session_user(request, conn)
+            if sess_user:
+                if sess_user["must_change_password"] == 1:
+                    return RedirectResponse(url="/_gateway/password?force=1", status_code=302)
+                return RedirectResponse(url="/", status_code=302)
+            return RedirectResponse(url="/_gateway/login", status_code=302)
         tok, user = get_pending_user(request, conn, "login")
         if not user:
             return RedirectResponse(url="/_gateway/login", status_code=302)
@@ -1183,6 +1240,13 @@ def totp_get(request: Request):
 
 @app.post("/_gateway/totp")
 async def totp_post(request: Request):
+    if not REQUIRE_TOTP:
+        if wants_json(request):
+            return JSONResponse(
+                status_code=400,
+                content={"detail": "当前已关闭动态口令二次验证，请直接通过登录页登录"},
+            )
+        return RedirectResponse(url="/_gateway/login", status_code=302)
     data = await read_input_dict(request)
     code = data.get("code", "")
     body_tok = data.get("pending_token", "")
@@ -1295,9 +1359,14 @@ def render_register_html(
     info_html = f'<div class="alert alert-ok">{html.escape(info)}</div>' if info else ""
     doms = " / ".join(f"@{d}" for d in ALLOWED_EMAIL_DOMAINS)
     cap_html = render_captcha_block(cid, img_uri)
+    reg_sub = (
+        f"仅开放校内邮箱（{html.escape(doms)}）注册；提交后由管理员审核启用，首次登录时扫码绑定「数盾OTP」。"
+        if REQUIRE_TOTP
+        else f"仅开放校内邮箱（{html.escape(doms)}）注册；提交后由管理员审核启用即可登录使用。"
+    )
     body = f"""
     <h1>{html.escape(APP_NAME)} · 新用户注册</h1>
-    <p class="sub">仅开放校内邮箱（{html.escape(doms)}）注册；提交后由管理员审核启用，首次登录时扫码绑定「数盾OTP」。</p>
+    <p class="sub">{reg_sub}</p>
     {err_html}{info_html}
     <form method="post" action="/_gateway/register" autocomplete="off">
       <input type="hidden" name="csrf_token" value="{html.escape(csrf_tok)}">
@@ -1402,6 +1471,8 @@ async def register_post(request: Request):
         uniform_msg = (
             "注册申请已提交！如该邮箱尚未注册，您的账号已进入待审核队列，"
             "管理员审核启用后在首次登录时扫码绑定「数盾OTP」即可使用。"
+            if REQUIRE_TOTP
+            else "注册申请已提交！如该邮箱尚未注册，您的账号已进入待审核队列，管理员审核启用后即可使用账号密码登录。"
         )
         existing = conn.execute(
             "SELECT id, email FROM users WHERE email=? OR username=?", (email, username)
@@ -1472,7 +1543,11 @@ def render_password_html(
     err_html = f'<div class="alert alert-err">{html.escape(error)}</div>' if error else ""
     info_html = f'<div class="alert alert-ok">{html.escape(info)}</div>' if info else ""
     force_html = (
-        '<div class="alert alert-info">管理员已为您重置或初始化密码，请先设置个人强密码并输入动态口令后继续使用。</div>'
+        (
+            '<div class="alert alert-info">管理员已为您重置或初始化密码，请先设置个人强密码并输入动态口令后继续使用。</div>'
+            if REQUIRE_TOTP
+            else '<div class="alert alert-info">管理员已为您重置或初始化密码，请先设置个人强密码后继续使用。</div>'
+        )
         if forced
         else ""
     )
@@ -1483,18 +1558,28 @@ def render_password_html(
         else '<a href="/_gateway/login">返回登录</a>'
     )
     cap_html = render_captcha_block(cid, img_uri)
+    pw_sub = (
+        "修改密码需校验当前密码与 6 位动态口令（数盾OTP），新密码须满足全部 5 项强密码策略。"
+        if REQUIRE_TOTP
+        else "修改密码需校验当前密码与图形验证码，新密码须满足全部 5 项强密码策略。"
+    )
+    totp_field_html = (
+        """
+      <label for="totp_code">6 位动态口令（数盾OTP / Authenticator）</label>
+      <input id="totp_code" name="totp_code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required autocomplete="off" placeholder="请输入 6 位动态数字">"""
+        if REQUIRE_TOTP
+        else ""
+    )
     body = f"""
     <h1>{html.escape(APP_NAME)} · 修改密码</h1>
-    <p class="sub">修改密码需校验当前密码与 6 位动态口令（数盾OTP），新密码须满足全部 5 项强密码策略。</p>
+    <p class="sub">{pw_sub}</p>
     {force_html}{err_html}{info_html}
     <form method="post" action="/_gateway/password" autocomplete="off">
       <input type="hidden" name="csrf_token" value="{html.escape(csrf_tok)}">
       <label for="account">邮箱或用户名</label>
       <input id="account" name="account" type="text" required {ro} autocomplete="off" value="{html.escape(account)}" placeholder="例如 user@nwafu.edu.cn">
       <label for="old_password">当前密码</label>
-      <input id="old_password" name="old_password" type="password" required autocomplete="off" placeholder="请输入当前密码">
-      <label for="totp_code">6 位动态口令（数盾OTP / Authenticator）</label>
-      <input id="totp_code" name="totp_code" type="text" inputmode="numeric" pattern="[0-9]{{6}}" maxlength="6" required autocomplete="off" placeholder="请输入 6 位动态数字">
+      <input id="old_password" name="old_password" type="password" required autocomplete="off" placeholder="请输入当前密码">{totp_field_html}
       <label for="new_password">新密码</label>
       <input id="new_password" name="new_password" type="password" required autocomplete="off" data-pw-check="1" data-pw-user="account" data-pw-email="account" placeholder="请输入符合下方全部 5 条规则的新密码">
       {PW_RULES_HTML}
@@ -1584,8 +1669,13 @@ async def password_post(request: Request):
             log_audit(conn, "csrf_rejected", request, "denied", actor=sess_user, actor_email=account, detail="password")
             return fail_resp("安全校验令牌失效，请刷新页面后重试", 403)
 
-        if not account or not old_pw or not new_pw or not totp_code:
-            return fail_resp("请完整填写账号、当前密码、6 位动态口令和新密码", 400)
+        if not account or not old_pw or not new_pw or (REQUIRE_TOTP and not totp_code):
+            req_msg = (
+                "请完整填写账号、当前密码、6 位动态口令和新密码"
+                if REQUIRE_TOTP
+                else "请完整填写账号、当前密码和新密码"
+            )
+            return fail_resp(req_msg, 400)
 
         pair_key = f"pwd:pair:{ip}:{account}"
         ip_key = f"pwd:ip:{ip}"
@@ -1618,7 +1708,7 @@ async def password_post(request: Request):
                 pass
 
         # Disallow unauthenticated password change for accounts that have NOT yet bound TOTP (MIND-08)
-        if ok and user["totp_bound"] != 1:
+        if REQUIRE_TOTP and ok and user["totp_bound"] != 1:
             ok = False
             reason = "totp_not_bound"
 
@@ -1635,23 +1725,29 @@ async def password_post(request: Request):
             )
             if fails >= 3 and not locked:
                 await asyncio.sleep(min(fails - 2, 3))
-            return fail_resp("账号、当前密码或动态口令校验失败（未绑定动态口令请先登录后绑定）", 401)
-
-        # Mandatory TOTP second-factor verification on password change (MIND-08)
-        totp_ok, totp_err, is_replay = verify_totp_anti_replay(conn, user, totp_code)
-        if not totp_ok:
-            fails, locked = record_failure(conn, pair_key, ip_key)
-            log_audit(
-                conn,
-                "password_change_fail",
-                request,
-                "failed",
-                actor=user,
-                detail=f"totp_fail replay={is_replay} fails={fails}",
+            err_auth = (
+                "账号、当前密码或动态口令校验失败（未绑定动态口令请先登录后绑定）"
+                if REQUIRE_TOTP
+                else "账号或当前密码校验失败"
             )
-            if fails >= 3 and not locked:
-                await asyncio.sleep(min(fails - 2, 3))
-            return fail_resp(totp_err, 401)
+            return fail_resp(err_auth, 401)
+
+        # Mandatory TOTP second-factor verification on password change when REQUIRE_TOTP=true (MIND-08)
+        if REQUIRE_TOTP:
+            totp_ok, totp_err, is_replay = verify_totp_anti_replay(conn, user, totp_code)
+            if not totp_ok:
+                fails, locked = record_failure(conn, pair_key, ip_key)
+                log_audit(
+                    conn,
+                    "password_change_fail",
+                    request,
+                    "failed",
+                    actor=user,
+                    detail=f"totp_fail replay={is_replay} fails={fails}",
+                )
+                if fails >= 3 and not locked:
+                    await asyncio.sleep(min(fails - 2, 3))
+                return fail_resp(totp_err, 401)
 
         reset_rate_limit(conn, [pair_key])
 
@@ -1885,6 +1981,22 @@ def render_admin_html(
 
     err_html = f'<div class="alert alert-err">{html.escape(error)}</div>' if error else ""
     info_html = f'<div class="alert alert-ok">{html.escape(info)}</div>' if info else ""
+    totp_status_html = (
+        ""
+        if REQUIRE_TOTP
+        else (
+            '<div class="alert alert-info">'
+            "当前二次验证（数盾OTP / TOTP）开关状态：<b>已关闭（REQUIRE_TOTP=false）</b>。"
+            "所有用户原有 TOTP 密钥均完整保留；如需重新开启强制二次验证，在服务器 <code>.env</code> 中设为 "
+            "<code>REQUIRE_TOTP=true</code> 并重启 <code>auth-gateway</code> 即可即时恢复。"
+            "</div>"
+        )
+    )
+    create_heading = (
+        "新增用户（自动启用，首次登录强制扫码绑定数盾OTP并修改初始密码）"
+        if REQUIRE_TOTP
+        else "新增用户（自动启用，首次登录强制修改初始密码）"
+    )
     adm_name = html.escape(admin["name"])
     adm_email = html.escape(admin["email"])
     rows_str = "".join(rows_html)
@@ -1905,13 +2017,13 @@ def render_admin_html(
         </form>
       </div>
     </div>
-    {err_html}{info_html}
+    {totp_status_html}{err_html}{info_html}
     <table>
       <thead><tr><th>ID</th><th>姓名 / 邮箱</th><th>角色</th><th>状态</th><th>TOTP 2FA</th><th>管理操作</th></tr></thead>
       <tbody>{rows_str}</tbody>
     </table>
 
-    <h2>新增用户（自动启用，首次登录强制扫码绑定数盾OTP并修改初始密码）</h2>
+    <h2>{create_heading}</h2>
     <form method="post" action="/_gateway/admin/users/create" autocomplete="off">
       {csrf_input}
       <div class="grid-2">
@@ -2037,7 +2149,11 @@ async def admin_create_user(request: Request):
                 status_code=200,
                 content={"status": "created", "email": email, "must_change_password": True},
             )
-        ok_msg = f"已创建用户 {email}，请通知用户首次登录扫码绑定「数盾OTP」并修改初始密码"
+        ok_msg = (
+            f"已创建用户 {email}，请通知用户首次登录扫码绑定「数盾OTP」并修改初始密码"
+            if REQUIRE_TOTP
+            else f"已创建用户 {email}，请通知用户首次登录后修改初始密码"
+        )
         return RedirectResponse(url=f"/_gateway/admin?msg={quote(ok_msg)}", status_code=303)
     finally:
         conn.close()

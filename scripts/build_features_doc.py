@@ -163,7 +163,7 @@ def main():
     p_sub.alignment = WD_ALIGN_PARAGRAPH.CENTER
     p_sub.paragraph_format.space_after = Pt(12)
     style_run(
-        p_sub.add_run("文档定位：专项记录各项业务与安全功能的设计原理与技术实现（持续扩充）  |  当前更新：2026 年 12 月 21 日"),
+        p_sub.add_run("文档定位：专项记录各项业务与安全功能的设计原理与技术实现（持续扩充）  |  当前更新：2026 年 12 月 25 日"),
         size=9.5,
         color=(100, 116, 139),
     )
@@ -180,7 +180,7 @@ def main():
             ["F04", "中文/跨语言向量化与知识库 RAG 检索", "Ollama bge-m3 + Open WebUI RAG", "已上线"],
             ["F05", "免费零 API Key 本地联网搜索", "SearXNG（360搜索 XPath / Crossref / arXiv / PubMed / GitHub）", "已上线"],
             ["F06", "外部商业大模型 API 双轨灵活接入", "Open WebUI OpenAI 兼容连接开关", "已上线"],
-            ["F07", "前置零侵入安全登录、强密码与数盾 OTP 2FA 网关", "Nginx realip + auth_request + FastAPI auth-gateway + HTTP 长轮询", "已上线 (V2.0)"],
+            ["F07", "前置零侵入安全登录、强密码与可开关数盾 OTP 2FA 网关", "Nginx realip + auth_request + FastAPI auth-gateway v2.1 + HTTP 长轮询", "已上线 (V2.1)"],
             ["F08", "模型最小权限授权、四层网络隔离与容器加固", "Open WebUI AccessGrants + Docker 隔离网 + Digest 锁定", "已上线 (V2.0)"],
             ["F09", "本地主力模型开机自动预热与显存永久常驻", "OLLAMA_KEEP_ALIVE=-1 + systemd 开机预热 & 30 分钟自愈定时器", "已上线"],
             ["F10", "统一本地模型入口、幕后多模态识图与图片版 PPT / 扫描 PDF 融合流水线", "Open WebUI Filter (vision_bridge_14b) + doc-router v2.0 + Ollama q8_0 三模型显存同驻", "已上线"],
@@ -266,8 +266,8 @@ def main():
         "nginx（~/lab-ai/nginx/default.conf）；auth-gateway（~/lab-ai/auth-gateway/app.py、static/app.css、static/app.js）；~/lab-ai/auth-data/auth.db",
         "满足学校信息化管理处针对校外可访问系统的强制安全合规要求，同时零侵入保护 Open WebUI 既有知识库数据与前端路由。",
         "1) 全局防绕过入口：仅 nginx 暴露 3000 端口，open-webui 回收至纯内网 8080 且关闭原生登录/注册表单；除 /_gateway/ 路径外，所有请求经 auth_request /_gateway/verify 鉴权，失败时浏览器相对跳转 302 /_gateway/login、API 返回 401；鉴权通过后 Nginx 强覆写 X-User-Email / X-User-Name（URL 编码中文名）并清空全部伪造头。\n2) 多重认证流程：图形验证码（Pillow 离线生成、单次有效）+ 签名 CSRF Token + Argon2id 强密码校验 → 签发 5 分钟临时令牌 → 强制 RFC 6238 TOTP 动态口令校验（发行方 NWAFU-Mind，未绑定用户自动展示二维码，已绑定用户校验 6 位码并记录 last_totp_step 防重放）→ 联动 Open WebUI 内部 /api/v1/auths/signin 签发会话 token。\n3) 全套合规与审计：5 条强密码前后端双重校验；改密强制校验 TOTP；注册限定 @nwafu.edu.cn 与单 IP 每日 5 次且默认待审核（管理员在 /_gateway/admin 审批、建号、重置密码/2FA、查看日志）；(IP+账号) 组合锁定 + 渐进延迟防爆破防定向 DoS；登录/注册统一响应防账号枚举；SQLite audit_logs + stdout JSON 审计日志；拦截 POST /api/v1/auths/signout 同步销毁网关与 Open WebUI 双端会话防自动重登。",
-        "• 网关前缀严格使用 /_gateway/（避开 Open WebUI /auth）；\n• 样式/脚本全外置至 /_gateway/static/ 配合无 unsafe-inline 严格 CSP；\n• 补齐 X-Download-Options、X-Permitted-Cross-Domain-Policies、X-Content-Type-Options、X-Frame-Options、Referrer-Policy、HTTPS 条件 HSTS 与 Nginx limit_req / limit_conn 120（基于 ngx_http_realip_module 递归还原两跳校方反代 172.27.0.0/24、210.27.83.0/24 后的真实客户端 IP）；\n• 双协议与反代流式兼容：absolute_redirect off + 相对跳转 + COOKIE_SECURE_MODE + open-webui 启用 ENABLE_WEBSOCKET_SUPPORT=false（自动改用 Socket.IO HTTP 长轮询，兼容不透传 WebSocket 的学校统一反代网关）。",
-        "• 登录入口：/_gateway/login\n• 注册入口：/_gateway/register\n• 改密入口：/_gateway/password\n• 管理员后台：/_gateway/admin（仅网关管理员可进，含用户审批、重置密码/2FA、解封与审计日志）\n• 【重要】双层管理员提权说明：Open WebUI 管理员（控制模型/知识库/界面设置）可直接在网页「管理员面板 → 用户」里点击切换；而安全网关管理员（控制 /_gateway/admin 审批与账号管理）出于防网页误提权考虑，网页后台不提供将已有普通用户改为网关管理员的按钮，须在服务器 172.16.0.167 上通过非 root 容器内命令修改 auth.db（避免宿主机 root 直接操作破坏 uid 1000 属主），命令为：\n  docker exec auth-gateway python3 -c \"import sqlite3,time; c=sqlite3.connect('/data/auth.db'); c.execute(\\\"UPDATE users SET role='admin', updated_at=? WHERE lower(email)='目标邮箱'\\\", (int(time.time()),)); c.commit()\"\n  执行后实时生效（无需重启容器或让用户重新登录）；降权只需将 role='admin' 改为 role='user'。",
+        "• 网关前缀严格使用 /_gateway/（避开 Open WebUI /auth）；\n• 样式/脚本全外置至 /_gateway/static/ 配合无 unsafe-inline 严格 CSP；\n• 补齐 X-Download-Options、X-Permitted-Cross-Domain-Policies、X-Content-Type-Options、X-Frame-Options、Referrer-Policy、HTTPS 条件 HSTS 与 Nginx limit_req / limit_conn 120（基于 ngx_http_realip_module 递归还原两跳校方反代 172.27.0.0/24、210.27.83.0/24 后的真实客户端 IP）；\n• 双协议与反代流式兼容：absolute_redirect off + 相对跳转 + COOKIE_SECURE_MODE + open-webui 启用 ENABLE_WEBSOCKET_SUPPORT=false（自动改用 Socket.IO HTTP 长轮询，兼容不透传 WebSocket 的学校统一反代网关）；\n• TOTP 2FA 总开关（v2.1.0 新增）：通过环境变量 REQUIRE_TOTP 控制（代码默认 true 保持合规优先）；设为 false 时登录、改密、会话校验与管理后台自动跳过数盾 OTP 步骤（仍完整保留强密码、图形验证码、CSRF、防爆破锁定、@nwafu.edu.cn 校内域限制与管理员审批），且数据库 auth.db 中全部既有用户的 32 位 Base32 密钥与绑定状态完整保留，随时改回 REQUIRE_TOTP=true 并重建 auth-gateway 即可秒级恢复强制 2FA。",
+        "• 登录入口：/_gateway/login\n• 注册入口：/_gateway/register\n• 改密入口：/_gateway/password\n• 管理员后台：/_gateway/admin（仅网关管理员可进，含用户审批、重置密码/2FA、解封、审计日志及当前 REQUIRE_TOTP 开关状态提示）\n• 【2FA 一键开关方法】：在服务器 ~/lab-ai/.env 中修改 REQUIRE_TOTP=false（关闭数盾 2FA）或 REQUIRE_TOTP=true（恢复强制数盾 2FA），执行 docker compose up -d auth-gateway && docker exec nginx nginx -s reload 即刻生效，零数据丢失；\n• 【重要】双层管理员提权说明：Open WebUI 管理员（控制模型/知识库/界面设置）可直接在网页「管理员面板 → 用户」里点击切换；而安全网关管理员（控制 /_gateway/admin 审批与账号管理）出于防网页误提权考虑，网页后台不提供将已有普通用户改为网关管理员的按钮，须在服务器 172.16.0.167 上通过非 root 容器内命令修改 auth.db（避免宿主机 root 直接操作破坏 uid 1000 属主），命令为：\n  docker exec auth-gateway python3 -c \"import sqlite3,time; c=sqlite3.connect('/data/auth.db'); c.execute(\\\"UPDATE users SET role='admin', updated_at=? WHERE lower(email)='目标邮箱'\\\", (int(time.time()),)); c.commit()\"\n  执行后实时生效（无需重启容器或让用户重新登录）；降权只需将 role='admin' 改为 role='user'。",
     )
 
     add_feature_card(

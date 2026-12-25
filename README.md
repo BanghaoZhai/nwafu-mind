@@ -10,7 +10,7 @@
 
 - **统一本地多模态入口（`Qwen2.5 14B（本地）`）**：对外仅暴露 1 个本地主力模型，后台由 Open WebUI 过滤器 `vision_bridge_14b` + `doc-router v2.0.0` 自动协同 `qwen2.5vl:7b` 与 `bge-m3`，支持直接发图/粘贴截图、图片版 PPT、扫描版 PDF、Word/Excel、音视频（本地 Faster-Whisper）全格式解析入库。
 - **24 GB 显存三模型永久常驻**：启用 Ollama `Flash Attention` + `q8_0 KV Cache`，让 `qwen2.5:14b`（32K）、`qwen2.5vl:7b`（4K）与 `bge-m3`（8K）同时常驻 RTX 4090 显存（约 `20.1 / 24.5 GB`），配套开机静默预热与 30 分钟幂等自愈定时器，告别机械盘冷启动。
-- **高校等保/漏扫合规前置网关**：Nginx + 自研 `auth-gateway`（5 条强密码校验、离线图形验证码、强制 RFC 6238 数盾 OTP 2FA、防重放、防爆破锁定、签名 CSRF、审计日志、四层 Docker 网络隔离、全镜像 `@sha256` 摘要锁定），已通过校方代码审计 V2.0 全项复测。
+- **高校等保/漏扫合规前置网关**：Nginx + 自研 `auth-gateway` v2.1（5 条强密码校验、离线图形验证码、可开关 RFC 6238 数盾 OTP 2FA `REQUIRE_TOTP`、防重放、防爆破锁定、签名 CSRF、审计日志、四层 Docker 网络隔离、全镜像 `@sha256` 摘要锁定），已通过校方代码审计 V2.0 全项复测。
 - **免费零 API Key 本地联网搜索**：自建 `SearXNG`（360 搜索 XPath + Crossref / arXiv / PubMed / GitHub），配合 `legacy` 确定性工具调用与摘要直喂模式，10 秒内返回实时中文搜索引用；同时支持挂载 DeepSeek 等外部商业模型双轨使用。
 - **群晖 NAS 只读双通道接入（`/_nas/`）**：自研 `nas-bridge` 微服务，自动探测千兆内网直连 / QuickConnect HTTPS 降级，代码层硬限制只读，支持网页选单文件或整文件夹一键导入 Open WebUI 知识库、1:1 保留多级子目录、自动去重与 `5 GB` 低内存流式传输。
 - **大容量独立存储与底层硬件稳态**：Docker `cgroupfs` 驱动防过夜掉 GPU、RTX 4090 `150W` 功耗墙稳态守护、20 TB 独立数据盘持久化挂载至 `/data/lab-ai`。
@@ -38,7 +38,7 @@ flowchart LR
 | 容器 | 镜像 / 版本 | 所属网络 | 核心职责 |
 | :--- | :--- | :--- | :--- |
 | `nginx` | `nginx:1.27.3-alpine` (`@sha256`) | `edge-net`, `auth-net` | 唯一宿主机入口 `3000->80`，真实 IP 还原、分路由限流、CSP/HSTS、`auth_request` 鉴权与身份头防伪造 |
-| `auth-gateway` | `lab-auth-gateway:2.0.0` | `auth-net` (internal) | 强密码、离线验证码、数盾 OTP 2FA、会话与审计后台 (`/_gateway/*`) |
+| `auth-gateway` | `lab-auth-gateway:2.1.0` | `auth-net` (internal) | 强密码、离线验证码、可开关数盾 OTP 2FA（`REQUIRE_TOTP`）、会话与审计后台 (`/_gateway/*`) |
 | `nas-bridge` | `lab-nas-bridge:1.0.1` | `auth-net`, `egress-net` | 群晖 NAS 只读浏览与整文件夹一键流式导入知识库 (`/_nas/*`，上限 `5 GB`) |
 | `open-webui` | `open-webui:v0.14.0` (`@sha256`) | `auth-net`, `ai-net`, `egress-net` | 对话、RAG 知识库、Whisper 语音转写、`vision_bridge_14b` 过滤器与外部 API 接入 |
 | `ollama` | `ollama:v0.40.22` (`@sha256`) | `ai-net` (internal) | 本地 GPU 推理，三模型 `q8_0` 永久常驻 RTX 4090 显存 |
